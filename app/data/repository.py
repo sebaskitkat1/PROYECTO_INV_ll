@@ -208,7 +208,8 @@ def sales_last_7_days() -> list[dict]:
     inicio = hoy - datetime.timedelta(days=6)
     filas = db.fetchall(
         "SELECT fecha, ventas FROM v_ventas_diarias WHERE id_sucursal = %s "
-        "AND fecha >= %s ORDER BY fecha", (sucursal_id(), inicio))
+        "AND fecha >= %s AND fecha <= %s ORDER BY fecha",
+        (sucursal_id(), inicio, hoy))
     por_fecha: dict[datetime.date, float] = {}
     for r in filas:
         fecha = r["fecha"]
@@ -234,7 +235,8 @@ def sales_detail_last_days(days: int = 30, origen: str | None = None) -> list[di
     """Detalle por producto de los ultimos `days` dias calendario."""
     _hay_base()
     dias = max(1, int(days))
-    inicio = datetime.date.today() - datetime.timedelta(days=dias - 1)
+    hoy = datetime.date.today()
+    inicio = hoy - datetime.timedelta(days=dias - 1)
     sql = (
         "SELECT p.nombre, c.nombre AS categoria, SUM(d.cantidad) AS cantidad, "
         "SUM(d.subtotal) AS ingresos, "
@@ -246,8 +248,8 @@ def sales_detail_last_days(days: int = 30, origen: str | None = None) -> list[di
         "JOIN productos p ON p.id_producto = d.id_producto "
         "JOIN categorias_producto c ON c.id_categoria = p.id_categoria "
         "LEFT JOIN v_tendencia_producto tp ON tp.id_producto = p.id_producto "
-        "WHERE v.fecha_hora >= %s")
-    parametros: list[object] = [inicio]
+        "WHERE v.fecha_hora >= %s AND v.fecha_hora < %s")
+    parametros: list[object] = [inicio, hoy + datetime.timedelta(days=1)]
     if origen:
         sql += " AND v.origen = %s"
         parametros.append(origen)
@@ -405,17 +407,19 @@ def sales_history(days: int = 90, origen: str | None = None) -> list[tuple]:
     """
     _hay_base()
     dias = max(1, int(days))
-    inicio = datetime.date.today() - datetime.timedelta(days=dias - 1)
+    hoy = datetime.date.today()
+    inicio = hoy - datetime.timedelta(days=dias - 1)
     parametros: tuple
     if origen:
         sql = ("SELECT fecha, ventas FROM v_ventas_diarias_origen "
                "WHERE id_sucursal = %s AND origen = %s AND fecha >= %s "
-               "ORDER BY fecha")
-        parametros = (sucursal_id(), origen, inicio)
+               "AND fecha <= %s ORDER BY fecha")
+        parametros = (sucursal_id(), origen, inicio, hoy)
     else:
         sql = ("SELECT fecha, ventas FROM v_ventas_diarias "
-               "WHERE id_sucursal = %s AND fecha >= %s ORDER BY fecha")
-        parametros = (sucursal_id(), inicio)
+               "WHERE id_sucursal = %s AND fecha >= %s AND fecha <= %s "
+               "ORDER BY fecha")
+        parametros = (sucursal_id(), inicio, hoy)
     filas = db.fetchall(sql, parametros)
     return [(r["fecha"], float(r["ventas"] or 0)) for r in filas]
 

@@ -120,6 +120,47 @@ class TestSalesLast7Days(unittest.TestCase):
             repository.dia_corto(hoy - datetime.timedelta(days=6)))
 
 
+class TestVentanasSinFuturo(unittest.TestCase):
+    """Las ventanas de hoy no deben incluir ventas con fecha futura."""
+
+    def test_sales_last_7_days_acota_hoy(self):
+        import datetime
+        hoy = datetime.date.today()
+        with patch.object(repository, "_hay_base"), \
+                patch.object(repository, "sucursal_id", return_value=1), \
+                patch.object(repository.db, "fetchall", return_value=[]) as consulta:
+            repository.sales_last_7_days()
+        sql, parametros = consulta.call_args.args
+        self.assertIn("fecha <= %s", sql)
+        self.assertEqual(parametros[-1], hoy)
+
+    def test_sales_history_acota_hoy_en_ambos_origenes(self):
+        import datetime
+        hoy = datetime.date.today()
+        for origen in (None, "simulado"):
+            with self.subTest(origen=origen):
+                with patch.object(repository, "_hay_base"), \
+                        patch.object(repository, "sucursal_id", return_value=1), \
+                        patch.object(repository.db, "fetchall",
+                                     return_value=[]) as consulta:
+                    repository.sales_history(90, origen=origen)
+                sql, parametros = consulta.call_args.args
+                self.assertIn("fecha <= %s", sql)
+                self.assertEqual(parametros[-1], hoy)
+
+    def test_sales_detail_last_days_acota_hoy(self):
+        import datetime
+        hoy = datetime.date.today()
+        with patch.object(repository, "_hay_base"), \
+                patch.object(repository.db, "fetchall",
+                             return_value=[]) as consulta:
+            repository.sales_detail_last_days(30)
+        sql, parametros = consulta.call_args.args
+        self.assertIn("v.fecha_hora < %s", sql)
+        self.assertEqual(parametros[-1], hoy + datetime.timedelta(days=1))
+
+
+
 class TestFallback(unittest.TestCase):
     def test_sin_base_usa_mock(self):
         with self.assertRaises(DBError):
