@@ -25,7 +25,7 @@ python main.py
 ## Pruebas y calidad
 
 ```powershell
-python -m unittest discover tests   # 183 pruebas
+python -m unittest discover tests   # 185 pruebas
 python -m ruff check .
 python -m mypy app/data
 ```
@@ -323,10 +323,12 @@ requirements-dev.txt      Dependencias de desarrollo y build
   descuenta pedidos abiertos y cubre lead time + seguridad + cobertura
   objetivo. Sin base muestra órdenes de ejemplo en solo lectura.
 - **Pronóstico:** regresión sobre fecha real con nivel en el último punto,
-  estacionalidad semanal con 28+ días y 30 pasos diarios que arrancan hoy
-  (no en el pasado). La gráfica muestra los últimos 30 días calendario,
-  corta la línea en huecos largos, marca aparte los picos fuera de escala
-  y dibuja una banda del 80% que se ensancha con el horizonte. El backtest
+  anclado a la mediana de la última semana si el ajuste se dispara por un
+  cambio de volumen; estacionalidad semanal con 28+ días y 30 pasos diarios
+  que arrancan hoy (no en el pasado). La gráfica muestra los últimos 30 días
+  calendario, corta la línea en huecos largos, marca aparte los picos fuera
+  de escala y dibuja una banda del 80% calculada con los últimos 7 errores
+  (sin los saltos de régimen) que se ensancha con el horizonte. El backtest
   evalúa a 1, 7 y 30 días contra estacional ingenuo (mismo día de la semana
   anterior) y media móvil 7; el WAPE a 30 días decide si el mes queda
   validado y el de 1 día se muestra solo como referencia. Si no gana a 30

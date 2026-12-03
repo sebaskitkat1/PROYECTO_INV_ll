@@ -80,6 +80,14 @@ class TestPronosticoFechas(unittest.TestCase):
         hist = serie_lineal(100, 7)
         self.assertEqual(analytics.dow_factors([d for d, _ in hist], [v for _, v in hist]), {})
 
+    def test_ancla_al_nivel_reciente_si_el_ajuste_se_dispara(self):
+        base = dt.date(2026, 9, 1)
+        hist = [(base + dt.timedelta(days=i), 100.0 + 50 * i) for i in range(20)]
+        hist += [(base + dt.timedelta(days=20 + i), 100.0) for i in range(7)]
+        fut = analytics.forecast_daily(hist, 2, start=tras_historial(hist))
+        self.assertEqual(fut[0][1], 100.0)
+        self.assertTrue(all(v <= 150.0 for _, v in fut))
+
     def test_dow_recupera_patron_semanal(self):
         base = dt.date(2026, 8, 3)  # lunes
         hist = [(base + dt.timedelta(days=i), 1000 + (300 if (base + dt.timedelta(days=i)).weekday() >= 5 else 0))
@@ -282,6 +290,16 @@ class TestIntervalo(unittest.TestCase):
         self.assertLess(anchos[0], anchos[-1])
         self.assertTrue(all(bajo >= 0 for _, bajo, _ in banda))
         self.assertTrue(all(alto >= bajo for _, bajo, alto in banda))
+
+    def test_banda_ignora_errores_del_regimen_anterior(self):
+        base = dt.date(2026, 9, 1)
+        hist = [(base + dt.timedelta(days=i), 1000.0) for i in range(30)]
+        hist += [(base + dt.timedelta(days=30 + i), 200.0) for i in range(14)]
+        futuro = [(base + dt.timedelta(days=44 + i), 200.0) for i in range(3)]
+        banda = analytics.forecast_interval(hist, futuro)
+        ancho = banda[0][2] - banda[0][1]
+        self.assertLess(ancho, 100.0)
+        self.assertLess(banda[0][2], 300.0)
 
     def test_nivel_mas_alto_ensancha(self):
         hist = self._hist()

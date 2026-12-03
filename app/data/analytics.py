@@ -380,15 +380,22 @@ def chart_scale(hist: list[tuple[_dt.date, float]],
 # -- pronostico ----------------------------------------------------------
 # regresion sobre fecha real (ordinal de la fecha, no posicion).
 # nivel = valor ajustado en el ultimo punto: f(1) cae un paso de
-# pendiente adelante, sin el sesgo del promedio movil.
+# pendiente adelante, sin el sesgo del promedio movil. Si el ajuste se
+# dispara frente a la mediana de la ultima semana (cambio de regimen),
+# el nivel se ancla a esa mediana y se conserva la pendiente.
 # pasos diarios con etiqueta de dias reales. Con 28+ dias se suma
 # indice por dia de semana. Backtest rolling-origin y a 1/7/30 dias
 # contra estacional ingenuo y media movil 7. El WAPE a 30 dias manda:
-# el de 1 dia no valida el mes. La banda sale de residuales rodantes.
+# el de 1 dia no valida el mes. La banda sale de los ultimos 7 errores,
+# sin los saltos de regimen.
 
 MESES_CORTO = {"ene": 1, "feb": 2, "mar": 3, "abr": 4, "may": 5, "jun": 6,
                "jul": 7, "ago": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dic": 12}
 MES_NOMBRE = {v: k for k, v in MESES_CORTO.items() if k != "sept"}
+NIVEL_RECIENTE_DIAS = 7
+NIVEL_RECIENTE_UMBRAL = 1.5
+BANDA_DIAS = 7
+BANDA_OUTLIER = 3.0
 
 
 def parse_dia(etiqueta: str, hoy: _dt.date | None = None) -> _dt.date | None:
@@ -421,6 +428,50 @@ def fit_trend(fechas: list[_dt.date], valores: list[float]) -> tuple[float, floa
     pend = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den if den else 0.0
     a = my - pend * mx
     return (a + pend * xs[-1], pend)
+
+
+def _mediana(valores: list[float]) -> float:
+    ordenados = sorted(float(v) for v in valores)
+    if not ordenados:
+        return 0.0
+    n = len(ordenados)
+    if n % 2:
+        return ordenados[n // 2]
+    return (ordenados[n // 2 - 1] + ordenados[n // 2]) / 2.0
+
+
+def _nivel_reciente(valores: list[float], pendiente: float = 0.0,
+                   dias: int = NIVEL_RECIENTE_DIAS) -> float:
+    """Nivel de la ultima semana llevado al final de la ventana.
+
+    La mediana de 7 dias representa el centro de la ventana, no el ultimo
+    dia; con tendencia positiva se corre media ventana hacia adelante para
+    no confundir una subida sana con un cambio de regimen.
+    """
+    tramo = valores[-max(1, int(dias)):]
+    if not tramo:
+        return 0.0
+    mediana = _mediana(tramo)
+    if pendiente > 0:
+        mediana += pendiente * (len(tramo) - 1) / 2.0
+    return mediana
+
+
+def _nivel_anclado(nivel: float, pendiente: float,
+                   valores: list[float]) -> float:
+    """Baja el nivel del ajuste al de la ultima semana si se dispara.
+
+    Con un cambio de regimen (dias de alto volumen y una caida reciente) la
+    recta de 90 dias puede quedar varias veces por encima del nivel actual.
+    Si el nivel ajustado en el ultimo punto supera el umbral sobre la mediana
+    reciente, se ancla a esa mediana y se conserva la pendiente.
+    """
+    reciente = _nivel_reciente(valores, pendiente)
+    if reciente <= 0:
+        return nivel
+    if nivel <= reciente * NIVEL_RECIENTE_UMBRAL:
+        return nivel
+    return reciente
 
 
 def dow_factors(fechas: list[_dt.date], valores: list[float]) -> dict[int, float]:
@@ -461,6 +512,7 @@ def forecast_daily(history: list[tuple[_dt.date, float]], steps: int = 30,
         ultima + _dt.timedelta(days=1), _dt.date.today())
     if inicio <= ultima:
         inicio = ultima + _dt.timedelta(days=1)
+    nivel = _nivel_anclado(nivel, pend, valores)
     out = []
     for k in range(steps):
         f = inicio + _dt.timedelta(days=k)
@@ -468,6 +520,32 @@ def forecast_daily(history: list[tuple[_dt.date, float]], steps: int = 30,
         v = (nivel + pend * h) * dow.get(f.weekday(), 1.0)
         out.append((f, max(0.0, round(v, ndigits))))
     return out
+
+
+def _prediccion(fechas: list[_dt.date], valores: list[float],
+                meta: _dt.date) -> float:
+    """Prediccion a una fecha con el mismo ancla de nivel que el pronostico."""
+    nivel, pend = fit_trend(fechas, valores)
+    dow = dow_factors(fechas, valores)
+    horizonte = max(1, (meta - fechas[-1]).days)
+    nivel = _nivel_anclado(nivel, pend, valores)
+    return max(0.0, (nivel + pend * horizonte) * dow.get(meta.weekday(), 1.0))
+
+
+def _ancho_banda(residuales: list[float], nivel: float = 0.8) -> float:
+    """Ancho base robusto: 80% de los errores recientes.
+
+    Los errores de un dia de salto de regimen no representan la incertidumbre
+    actual; se descartan los que superan 3 veces la mediana.
+    """
+    if len(residuales) < 3:
+        return 0.0
+    mediana = _mediana(residuales)
+    if mediana > 0:
+        filtrados = [r for r in residuales if r <= mediana * BANDA_OUTLIER]
+        if len(filtrados) >= 3:
+            residuales = filtrados
+    return _cuantil(sorted(residuales), min(1.0, max(0.0, nivel)))
 
 
 def _wape(predicciones: list[float], reales: list[float]) -> float | None:
@@ -529,9 +607,7 @@ def _metricas_horizonte(pares: list[tuple[_dt.date, float]], horizonte: int,
         f_tramo = [d for d, _ in tramo]
         v_tramo = [float(v) for _, v in tramo]
         h = max(1, (meta - f_tramo[-1]).days)
-        nivel, pend = fit_trend(f_tramo, v_tramo)
-        dow = dow_factors(f_tramo, v_tramo)
-        preds["modelo"].append((nivel + pend * h) * dow.get(meta.weekday(), 1.0))
+        preds["modelo"].append(_prediccion(f_tramo, v_tramo, meta))
         preds["snaive"].append(_snaive(f_tramo, v_tramo, meta))
         preds["naive"].append(v_tramo[-1])
         preds["ma7"].append(sum(v_tramo[-7:]) / len(v_tramo[-7:]))
@@ -568,6 +644,7 @@ def backtest(fechas: list[_dt.date], valores: list[float], min_origen: int = 7) 
     Ademas del mixto, mide cortes fijos a 1, 7 y 30 dias contra la ingenua
     estacional (mismo dia de la semana anterior) y la media movil 7. El WAPE
     a 30 dias es el que decide si el mes queda validado; el de 1 dia no.
+    Las predicciones usan el mismo ancla de nivel que el pronostico.
     """
     pares = sorted(zip(fechas, valores), key=lambda p: p[0])
     n = len(pares)
@@ -601,11 +678,9 @@ def backtest(fechas: list[_dt.date], valores: list[float], min_origen: int = 7) 
         real = float(pares[k][1])
         f_tramo = [d for d, _ in tramo]
         v_tramo = [float(v) for _, v in tramo]
-        nivel, pend = fit_trend(f_tramo, v_tramo)
-        dow = dow_factors(f_tramo, v_tramo)
         meta = pares[k][0]
         h = max(1, (meta - f_tramo[-1]).days)
-        preds["modelo"].append((nivel + pend * h) * dow.get(meta.weekday(), 1.0))
+        preds["modelo"].append(_prediccion(f_tramo, v_tramo, meta))
         preds["naive"].append(v_tramo[-1])
         preds["snaive"].append(_snaive(f_tramo, v_tramo, meta))
         preds["ma7"].append(sum(v_tramo[-7:]) / len(v_tramo[-7:]))
@@ -653,8 +728,9 @@ def forecast_interval(history: list[tuple[_dt.date, float]],
                       ) -> list[tuple[_dt.date, float, float]]:
     """Banda empirica alrededor del pronostico, al nivel pedido (0.8 = 80%).
 
-    Toma los errores absolutos de un backtest rodante a un paso y los ensancha
-    con la raiz del horizonte en dias. Devuelve [] si no hay 3+ errores.
+    Usa los errores de los ultimos 7 dias con el mismo ancla de nivel del
+    pronostico; descarta los saltos de regimen y ensancha con la raiz del
+    horizonte en dias. Devuelve [] si no hay 3+ errores.
     """
     if not history or not futuro:
         return []
@@ -662,18 +738,15 @@ def forecast_interval(history: list[tuple[_dt.date, float]],
     fechas = [d for d, _ in hist]
     valores = [float(v) for _, v in hist]
     residuales: list[float] = []
-    for k in range(1, len(hist)):
+    desde = max(1, len(hist) - BANDA_DIAS)
+    for k in range(desde, len(hist)):
         f_tramo = fechas[:k]
         v_tramo = valores[:k]
-        nivel_t, pend = fit_trend(f_tramo, v_tramo)
-        dow = dow_factors(f_tramo, v_tramo)
-        meta = fechas[k]
-        h = max(1, (meta - f_tramo[-1]).days)
-        pred = (nivel_t + pend * h) * dow.get(meta.weekday(), 1.0)
+        pred = _prediccion(f_tramo, v_tramo, fechas[k])
         residuales.append(abs(pred - valores[k]))
     if len(residuales) < 3:
         return []
-    ancho_base = _cuantil(sorted(residuales), min(1.0, max(0.0, nivel)))
+    ancho_base = _ancho_banda(residuales, nivel)
     ultima = fechas[-1]
     banda = []
     for fecha, valor in futuro:
